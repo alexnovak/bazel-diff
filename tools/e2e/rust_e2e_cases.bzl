@@ -300,6 +300,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "regressions::external_source_directory_links_are_followed_when_included_cquery",
+                "timeout": "moderate",
+            },
+            {
                 "name": "regressions::fine_grained_external_hashes_are_hermetic",
                 "timeout": "moderate",
             },

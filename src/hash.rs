@@ -2795,6 +2795,68 @@ fn hash_directory_tree(hasher: &mut Sha256, root: &Path, strict: bool) -> Result
     Ok(())
 }
 
+/// Hashes an external source directory by what its entries resolve to. Repository rules write
+/// absolute symlinks, often out of the repository, so a link's target text misses edits behind it
+/// and differs between checkouts. Link cycles and dangling links are recorded without their
+/// target.
+fn hash_resolved_directory_tree(hasher: &mut Sha256, root: &Path) -> Result<()> {
+    for entry in walkdir::WalkDir::new(root)
+        .min_depth(1)
+        .follow_links(true)
+        .sort_by_file_name()
+    {
+        let (path, file_type) = match &entry {
+            Ok(entry) => (entry.path(), Some(entry.file_type())),
+            Err(error) => match error.path() {
+                Some(path) if error.loop_ancestor().is_some() || is_unresolvable_link(path) => {
+                    (path, None)
+                }
+                _ => return Err(entry.unwrap_err().into()),
+            },
+        };
+        hash_directory_entry_path(hasher, path.strip_prefix(root)?, false)?;
+        hasher.update([0]);
+        match file_type {
+            None => hasher.update(b"unresolved"),
+            Some(kind) if kind.is_dir() => hasher.update(b"dir"),
+            Some(kind) if kind.is_file() => {
+                let mut content = Sha256::new();
+                hash_file_into(&mut content, path)?;
+                hasher.update(b"file");
+                hasher.update(content.finalize());
+                hasher.update([u8::from(owner_executable(path))]);
+            }
+            Some(_) => hasher.update(b"other"),
+        }
+        hasher.update([0]);
+    }
+    Ok(())
+}
+
+/// Whether `path` is a symlink that names nothing: its target is missing or it only leads back to
+/// itself. Any other failure, such as a permission error, is not an answer.
+fn is_unresolvable_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+        && fs::metadata(path).is_err_and(|error| {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) || is_symlink_loop(&error)
+        })
+}
+
+/// `ErrorKind::FilesystemLoop` is unstable at the supported Rust version.
+fn is_symlink_loop(error: &std::io::Error) -> bool {
+    let code = if cfg!(target_os = "linux") {
+        40
+    } else if cfg!(windows) {
+        1921
+    } else {
+        62
+    };
+    error.raw_os_error() == Some(code)
+}
+
 /// Resolve only complete canonical labels. Both ordinary archive overlays and
 /// isolated repository inputs use the physical path denoted by the label.
 pub(crate) fn repository_input_path(label: &str) -> Result<(&str, PathBuf)> {
@@ -3529,7 +3591,12 @@ impl SourceHasher<'_> {
                                 .repositories
                                 .contains(repo)
                         });
-                hash_directory_tree(&mut hasher, &absolute, scoped).with_context(|| {
+                if configured_source && !is_main_repo(label) {
+                    hash_resolved_directory_tree(&mut hasher, &absolute)
+                } else {
+                    hash_directory_tree(&mut hasher, &absolute, scoped)
+                }
+                .with_context(|| {
                     format!("failed to read source directory {}", absolute.display())
                 })?;
             }
@@ -7536,6 +7603,74 @@ printf '%s\n' "$stdout"
         assert_ne!(edited, original);
         fs::write(directory.join("nested/b.txt"), "").unwrap();
         assert_ne!(digest(true), edited);
+    }
+
+    /// Repository rules link to files elsewhere by absolute path. Only what a link resolves to
+    /// counts, so the digest follows edits and is the same in another checkout.
+    #[cfg(unix)]
+    #[test]
+    fn configured_external_source_directory_hashes_what_links_resolve_to() {
+        use std::os::unix::fs::symlink;
+
+        let modified = BTreeSet::new();
+        let digest = |root: &Path| {
+            SourceHasher {
+                fine_grained_index: OnceLock::new(),
+                tree: None,
+                workspace: root,
+                content_hashes: None,
+                modified_filepaths: &modified,
+                fine_grained_external_repos: BTreeSet::new(),
+                external_resolver: ExternalRepoResolver {
+                    output_base: root.join("output"),
+                    ..Default::default()
+                },
+            }
+            .digest_source("@@dep+//:data", b"seed", true)
+        };
+        let checkout = || {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path();
+            let data = root.join("output/external/dep+/data");
+            fs::create_dir_all(&data).unwrap();
+            fs::create_dir_all(root.join("tree/nested")).unwrap();
+            fs::write(root.join("file.txt"), "a").unwrap();
+            fs::write(root.join("tree/nested/file.txt"), "a").unwrap();
+            fs::write(root.join("unrelated.txt"), "a").unwrap();
+            symlink(root.join("file.txt"), data.join("file")).unwrap();
+            symlink(root.join("tree"), data.join("tree")).unwrap();
+            symlink(root.join("missing"), data.join("dangling")).unwrap();
+            symlink(data.join("itself"), data.join("itself")).unwrap();
+            symlink(&data, data.join("cycle")).unwrap();
+            temporary
+        };
+        let (first, second) = (checkout(), checkout());
+        let root = first.path();
+        let original = digest(root).unwrap();
+        assert_eq!(digest(second.path()).unwrap(), original);
+
+        fs::write(root.join("unrelated.txt"), "b").unwrap();
+        assert_eq!(digest(root).unwrap(), original);
+        let mut previous = original;
+        for (path, text) in [
+            ("file.txt", "b"),
+            ("tree/nested/file.txt", "b"),
+            ("tree/added.txt", ""),
+            ("missing", "now present"),
+        ] {
+            fs::write(root.join(path), text).unwrap();
+            let changed = digest(root).unwrap();
+            assert_ne!(changed, previous, "{path}");
+            previous = changed;
+        }
+
+        // Main-repository directories still hash where a link points.
+        let hash_main = |root: &Path| {
+            let mut hasher = Sha256::new();
+            hash_directory_into(&mut hasher, &root.join("output/external/dep+/data")).unwrap();
+            hasher.finalize()
+        };
+        assert_ne!(hash_main(root), hash_main(second.path()));
     }
 
     #[test]

@@ -211,6 +211,91 @@ genrule(name = "use_file", srcs = ["@dep//:file"], outs = ["file.out"], cmd = "t
     );
 }
 
+/// A repository rule can fill a source directory with symlinks into the workspace. Edits behind
+/// them reach the directory's consumers, a directory no target names is never read, and the
+/// absolute paths in the links do not make identical checkouts differ.
+#[cfg(unix)]
+#[test]
+fn external_source_directory_links_are_followed_when_included_cquery() {
+    let checkout = || {
+        let workspace = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            (
+                "MODULE.bazel",
+                r#"module(name = "root")
+linked = use_repo_rule("//:repo.bzl", "linked")
+linked(name = "dep")
+"#,
+            ),
+            (
+                "repo.bzl",
+                r#"def _impl(ctx):
+    root = ctx.path(Label("//:MODULE.bazel")).dirname
+    ctx.symlink(root.get_child("file.txt"), "files/link.txt")
+    ctx.symlink(root.get_child("tree"), "trees/link")
+    ctx.symlink(root.get_child("unused.txt"), "unused/link.txt")
+    ctx.file("BUILD", """
+package(default_visibility = ["//visibility:public"])
+filegroup(name = "in_files", srcs = ["files"])
+filegroup(name = "in_trees", srcs = ["trees"])
+""")
+
+linked = repository_rule(implementation = _impl)
+"#,
+            ),
+            (
+                "BUILD",
+                r#"genrule(name = "use_files", srcs = ["@dep//:in_files"], outs = ["files.out"], cmd = "touch $@")
+genrule(name = "use_trees", srcs = ["@dep//:in_trees"], outs = ["trees.out"], cmd = "touch $@")
+"#,
+            ),
+            ("file.txt", "before"),
+            ("tree/nested/file.txt", "before"),
+            ("unused.txt", "before"),
+        ] {
+            let path = workspace.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        workspace
+    };
+    let output = tempfile::tempdir().unwrap();
+    let snapshot = |root: &Path| {
+        let path = output.path().join("hashes.json");
+        let generated = generate(root, &path, &["--useCquery"]);
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        hashes(&path)
+            .into_iter()
+            .map(|(label, hash)| (label.trim_start_matches('@').to_owned(), hash))
+            .filter(|(label, _)| label.starts_with("//:"))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (first, second) = (checkout(), checkout());
+    let root = first.path();
+    let mut before = snapshot(root);
+    assert_eq!(before, snapshot(second.path()));
+
+    for (path, expected) in [
+        ("unused.txt", vec![]),
+        ("file.txt", vec!["//:files.out", "//:use_files"]),
+        ("tree/nested/file.txt", vec!["//:trees.out", "//:use_trees"]),
+    ] {
+        fs::write(root.join(path), "after").unwrap();
+        let after = snapshot(root);
+        let changed = after
+            .iter()
+            .filter(|(label, hash)| before.get(*label) != Some(hash))
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(changed, expected, "{path}");
+        before = after;
+    }
+}
+
 #[test]
 fn macro_bzl_change_impacts_callers() {
     let first = copy_workspace("macro_invalidation");

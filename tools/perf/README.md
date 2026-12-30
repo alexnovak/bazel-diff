@@ -6,7 +6,6 @@
 | [`tango_compare.py`](tango_compare.py) | How does bazel-diff compare with Uber's Tango on the same workloads? | nightly |
 | [`cache_probe_bench.py`](cache_probe_bench.py) | Is remote-cache probing sound and a win over hashing? (experiment) | nightly |
 | [`partial_graph_bench.py`](partial_graph_bench.py) | Is `serve --partialGraph` exactly as accurate and faster? | nightly |
-| [`stage_profile.py`](stage_profile.py) | Which Bazel command, or bazel-diff itself, does the wall time go to? | by hand |
 
 ## Proving a performance change: `perf_proof.py`
 
@@ -134,19 +133,6 @@ bazel test //tools/perf:perf_proof_test
 They cover the pure helpers: rusage normalisation, the `ps` and `/proc` parsers, the Mann-Whitney
 test, the verdict rules, candidate-spec classification, hash-map diffing and the rendering, plus
 `measure_process` on a real child process.
-
-## Where the time goes: `stage_profile.py`
-
-`perf_proof.py` compares two binaries; this breaks down one. It times every Bazel subprocess through
-a shim and attributes the remaining wall time to bazel-diff itself. `gen_polyglot.py` writes a Go and
-Python workspace to point it at, with real rulesets and third-party modules, whose `bazel mod` and
-attribute-heavy query costs the genrule workspaces do not have. The first profile of one downloads
-the rulesets and language toolchains.
-
-```bash
-python3 tools/perf/gen_polyglot.py --out /tmp/poly --packages 1000
-python3 tools/perf/stage_profile.py --binary bazel-bin/src/bazel-diff --workspace /tmp/poly
-```
 
 ## bazel-diff vs Tango: `tango_compare.py`
 

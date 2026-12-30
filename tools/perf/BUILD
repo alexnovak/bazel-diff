@@ -74,22 +74,3 @@ py_test(
     python_version = "PY3",
     deps = [":perf_proof_lib"],
 )
-
-# stage_profile.py (where one binary's wall time goes, Bazel subprocess by subprocess) and
-# gen_polyglot.py (the Go + Python workspace it is usually pointed at) are run directly too.
-py_library(
-    name = "stage_profile_lib",
-    srcs = [
-        "gen_polyglot.py",
-        "stage_profile.py",
-    ],
-    imports = ["."],
-    visibility = ["//visibility:private"],
-)
-
-py_test(
-    name = "stage_profile_test",
-    srcs = ["stage_profile_test.py"],
-    python_version = "PY3",
-    deps = [":stage_profile_lib"],
-)

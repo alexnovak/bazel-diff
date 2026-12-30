@@ -17,6 +17,8 @@ pub const FINE_ALIAS_INPUTS_VERSION: u32 = 20;
 pub const LOCAL_ARCHIVE_BUILD_FILE_VERSION: u32 = 2;
 /// Rooted cquery hashes include inputs of each explicitly serialized aspect application.
 pub const CONFIGURED_ASPECT_INPUTS_VERSION: u32 = 1;
+/// Cquery hashes include the contents of external source directories.
+pub const CONFIGURED_SOURCE_DIRECTORIES_VERSION: u32 = 1;
 
 /// Digests the hash-affecting configuration: the package version, every query and hashing
 /// option, whether dependency edges are recorded, and, only when on, partial-graph mode (its
@@ -96,7 +98,11 @@ pub fn configuration_fingerprint(
         hasher.update(expr.as_bytes());
         hasher.update([0]);
     }
-    if !options.bazel.use_cquery {
+    if options.bazel.use_cquery {
+        hasher.update(format!(
+            "configuredSourceDirectories={CONFIGURED_SOURCE_DIRECTORIES_VERSION}\0"
+        ));
+    } else {
         hasher.update(b"queryToolchainImplementations=1\0");
     }
     hasher.update(b"stackSourcePaths=1\0");

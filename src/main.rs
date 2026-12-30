@@ -844,6 +844,12 @@ fn fingerprint_flags(
             bazel_diff::cache::LOCAL_ARCHIVE_BUILD_FILE_VERSION.to_string(),
         ),
     ]);
+    if args.use_cquery {
+        flags.insert(
+            "configuredSourceDirectories".into(),
+            bazel_diff::cache::CONFIGURED_SOURCE_DIRECTORIES_VERSION.to_string(),
+        );
+    }
     if !args.use_cquery
         && !fine_grained_repos.is_empty()
         && args.isolated_dependency_root.is_none()
@@ -1851,6 +1857,7 @@ mod tests {
         file_only.fine_grained_hash_external_repos_file = Some(fine_file);
         let file_flags = fingerprint_flags(&file_only, false, &[]).unwrap();
         assert_eq!(file_flags["fineGrainedHashExternalRepos"], "abc,from_file");
+        assert!(!file_flags.contains_key("configuredSourceDirectories"));
         assert_eq!(
             file_flags["fineAliasInputs"],
             bazel_diff::cache::FINE_ALIAS_INPUTS_VERSION.to_string()
@@ -1861,6 +1868,7 @@ mod tests {
         let rooted_flags = fingerprint_flags(&rooted, false, &[]).unwrap();
         assert_eq!(rooted_flags["configuredRoots"], "2");
         assert_eq!(rooted_flags["configuredAspectInputs"], "1");
+        assert_eq!(rooted_flags["configuredSourceDirectories"], "1");
         assert_eq!(rooted_flags["cqueryRootExpression"], "//app:lib");
         let expression_file = directory.path().join("roots.query");
         fs::write(&expression_file, "//app:lib").unwrap();

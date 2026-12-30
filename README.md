@@ -1297,6 +1297,7 @@ A few inputs are normalized or extended on the way in:
 
 * A source label that names a **directory** hashes the whole tree (entry names, kinds, file
   contents and executable bits, symlink targets), so an edit inside it impacts its consumers.
+  Under `--useCquery` that includes a directory in an external repository.
 * Outside `--isolatedDependencyRoot`, ordinary query checks native aliases in repositories named
   by `--fineGrainedHashExternalRepos` or `--fineGrainedHashExternalReposFile` when returned inputs
   reach them. On Bazel 8 and later, a metadata query identifies missing `actual` targets and a

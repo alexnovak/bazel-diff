@@ -145,6 +145,72 @@ fn local_path_override_works_for_query_and_cquery() {
     assert!(cquery_text.contains("dep_repo"));
 }
 
+/// `srcs = ["data"]` names a directory: Bazel hands the action the whole tree, but cquery returns
+/// only the directory's own label. The repository rule reads a workspace file that its attributes
+/// do not name, so its definition stays the same and only the directory's contents report the edit.
+#[test]
+fn external_source_directory_change_reaches_consumer_cquery() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    for (path, text) in [
+        (
+            "MODULE.bazel",
+            r#"module(name = "root")
+generated = use_repo_rule("//:repo.bzl", "generated")
+generated(name = "dep")
+"#,
+        ),
+        (
+            "repo.bzl",
+            r#"def _impl(ctx):
+    ctx.file("data/nested/input.txt", ctx.read(Label("//:input.txt")))
+    ctx.file("file.txt", "unchanged")
+    ctx.file("BUILD", """
+package(default_visibility = ["//visibility:public"])
+filegroup(name = "dir", srcs = ["data"])
+filegroup(name = "file", srcs = ["file.txt"])
+""")
+
+generated = repository_rule(implementation = _impl)
+"#,
+        ),
+        (
+            "BUILD",
+            r#"genrule(name = "use_dir", srcs = ["@dep//:dir"], outs = ["dir.out"], cmd = "touch $@")
+genrule(name = "use_file", srcs = ["@dep//:file"], outs = ["file.out"], cmd = "touch $@")
+"#,
+        ),
+        ("input.txt", "before"),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    let output = tempfile::tempdir().unwrap();
+    let snapshot = |name: &str| {
+        let path = output.path().join(name);
+        let generated = generate(root, &path, &["--useCquery"]);
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        hashes(&path)
+    };
+    let before = snapshot("before.json");
+    assert_eq!(before, snapshot("repeat.json"));
+
+    fs::write(root.join("input.txt"), "after").unwrap();
+    let changed = snapshot("after.json")
+        .into_iter()
+        .filter(|(label, hash)| before.get(label) != Some(hash))
+        .map(|(label, _)| label.trim_start_matches('@').to_owned())
+        .filter(|label| label.starts_with("//:"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        changed,
+        BTreeSet::from(["//:dir.out".to_owned(), "//:use_dir".to_owned()])
+    );
+}
+
 #[test]
 fn macro_bzl_change_impacts_callers() {
     let first = copy_workspace("macro_invalidation");

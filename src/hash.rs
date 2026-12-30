@@ -3776,8 +3776,17 @@ impl SourceHasher<'_> {
                     if !from_git {
                         let path = self.external_resolver.output_base.join(&key);
                         match fs::metadata(&path) {
-                            Ok(metadata) if metadata.is_file() => {
-                                return Ok(Some((path, key.to_string_lossy().into_owned(), true)));
+                            // A directory label stands for the whole tree; cquery names no file
+                            // inside it.
+                            Ok(metadata)
+                                if metadata.is_file()
+                                    || (configured_source && metadata.is_dir()) =>
+                            {
+                                return Ok(Some((
+                                    path,
+                                    key.to_string_lossy().into_owned(),
+                                    metadata.is_file(),
+                                )));
                             }
                             Ok(_) => {}
                             Err(e)
@@ -7486,6 +7495,47 @@ printf '%s\n' "$stdout"
         // cquery output keeps every source.
         options.bazel.use_cquery = true;
         assert!(all_sources(&hash(&options)));
+    }
+
+    /// Bazel hands an action everything under a directory label, so an external directory that
+    /// cquery returned is hashed like a main-repository one.
+    #[test]
+    fn configured_external_source_hash_covers_directory_contents() {
+        let workspace = tempfile::tempdir().unwrap();
+        let output_base = workspace.path().join("output");
+        let directory = output_base.join("external/dep+/pkg/data");
+        fs::create_dir_all(directory.join("nested")).unwrap();
+        fs::write(directory.join("nested/a.txt"), "a").unwrap();
+        let modified = BTreeSet::new();
+        let hasher = SourceHasher {
+            fine_grained_index: OnceLock::new(),
+            tree: None,
+            workspace: workspace.path(),
+            content_hashes: None,
+            modified_filepaths: &modified,
+            fine_grained_external_repos: BTreeSet::new(),
+            external_resolver: ExternalRepoResolver {
+                output_base,
+                ..Default::default()
+            },
+        };
+        let digest = |configured| {
+            hasher
+                .digest_source("@@dep+//pkg:data", b"seed", configured)
+                .unwrap()
+        };
+        let unresolved: DigestBytes = Sha256::digest([]).into();
+        let original = digest(true);
+        assert_ne!(original, unresolved);
+        assert_eq!(digest(true), original);
+        // Ordinary query stops at the repository node, which stands for its files.
+        assert_eq!(digest(false), unresolved);
+
+        fs::write(directory.join("nested/a.txt"), "b").unwrap();
+        let edited = digest(true);
+        assert_ne!(edited, original);
+        fs::write(directory.join("nested/b.txt"), "").unwrap();
+        assert_ne!(digest(true), edited);
     }
 
     #[test]

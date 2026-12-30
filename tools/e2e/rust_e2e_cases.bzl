@@ -296,6 +296,10 @@ RUST_E2E_SUITES = [
                 "timeout": "moderate",
             },
             {
+                "name": "regressions::external_source_directory_change_reaches_consumer_cquery",
+                "timeout": "moderate",
+            },
+            {
                 "name": "regressions::fine_grained_external_hashes_are_hermetic",
                 "timeout": "moderate",
             },
